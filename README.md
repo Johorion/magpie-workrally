@@ -11,5 +11,5 @@ magpie plugin add github:Johorion/magpie-workrally
 ## 能力
 
 - 复用本机客户端登录态或浏览器登录，无需手动粘贴密钥
-- 实时模型目录
+- 实时模型目录：共 67 条（8 聊天 + 24 图像 + 30 视频 + 2 TTS + 3 嵌入）
 - 聊天 / 任务（视平台能力）与额度展示

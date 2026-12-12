@@ -204,3 +204,20 @@
 客户端占用实测：`fs.openSync(path, "r")` 得 `EBUSY`；PowerShell `[IO.File]::Open` 分别用 `FileShare.Read`、`ReadWrite`、`ReadWriteDelete` 三种共享模式打开全部失败，报「正由另一进程使用」，即占用方 `dwShareMode` 不给读；Restart Manager（`RmGetList`）给出占用进程 `WorkRally.exe` PID 19688。结论：WorkRally 运行期间 Chromium 独占该文件，四种读法都读不到，与宿主是不是 Bun 无关；只读直开只有在客户端未占用时才成立。
 
 `bun:sqlite` 的构造选项名是 `readonly`，`node:sqlite` 是 `readOnly`；Bun 1.3.14 与宿主 1.4.5 的 `bun:sqlite` 都只导出 `Database`（没有 `DatabaseSync`），实现优先 `Database` +`{readonly:true}`，只有取不到时才用 `DatabaseSync` +`{readOnly:true}`；`Database` 传 `{readonly:true}` 后写入会报 `attempt to write a readonly database`，确认是只读。Bun 的 `Database` 传空选项对象 `{}` 会报 `SQLITE_MISUSE`，所以只传 `{ readonly: true }`。宿主自带的 Bun 是 1.4.5，`node:sqlite` 在那里存在，所以第 2 步在宿主里也会被执行到（同样被占用挡住）。
+
+## 13. CDP 读登录窗 cookie 的版本兼容（0.1.14 修复）
+
+浏览器登录靠 CDP 从登录窗取 cookie：`browserCookies()` 连 `/json/version` 给出的 **browser 目标** WebSocket 再读 cookie。0.1.13 及以前只发 `Network.getAllCookies`。
+
+实测（Chrome 158.0.8127.109，2026-12-13，browser 目标）：
+
+| 命令 | 结果 |
+|---|---|
+| `Network.getAllCookies` | `'Network.getAllCookies' wasn't found` |
+| `Storage.getCookies` | OK（返回该 profile 全部 cookie） |
+
+`Network.getAllCookies` 属 page 域，旧版 browser 目标容忍它，新版不再提供。插件原先把失败 `.catch(() => "")` 吞成空串，`awaitLogin` 每 1 秒读到空 cookie，永远停在「已打开登录页，等待登录完成」直到 5 分钟超时——用户侧表现就是「网页里已经登录成功，插件不自动读取」。
+
+修复：`Storage.getCookies` 优先，取不到再回退 `Network.getAllCookies`，两者都不可用才返回空数组（继续等待）。两条命令都读 default browser context 的 cookie；登录窗用独立 `--user-data-dir`、非隐身，default context 就是要读的那份。若将来改走 `--incognito`，需改为在该 browser context 上读，本条会失效。
+
+回归：`tests/login.cdp.test.mjs` 6 条（优先 Storage、回退旧命令、空数组兜底、双失败、端口非 200、缺 `webSocketDebuggerUrl`），注入 `{ doFetch, connect }` 不碰真浏览器。

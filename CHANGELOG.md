@@ -1,5 +1,16 @@
 # 更新记录
 
+## 0.1.14 — 2026-12-13
+
+浏览器登录在 Chrome 158+ 上读不到 cookie：网页里已经登录成功，插件却一直停在「已打开登录页，等待登录完成」，直到 5 分钟超时。根因是 `Network.getAllCookies` 已不由 browser 目标提供（实测返回 `'Network.getAllCookies' wasn't found`），插件把失败 `.catch(() => "")` 吞成空串，每 1 秒的轮询永远读到空 cookie。
+
+改了什么：
+
+- `src/login.mjs`：`browserCookies()` 先发 `Storage.getCookies`（等价的 browser 级命令），失败再回退 `Network.getAllCookies` 兼容旧版 Chromium，两者都不可用才返回空数组；新增依赖注入参数 `{ doFetch, connect }` 便于测试，函数导出到 `_internal`。
+- 测试：新增 `tests/login.cdp.test.mjs` 6 条（优先 Storage、回退旧命令、空数组兜底、双失败、端口非 200、缺 `webSocketDebuggerUrl`）。
+- 文档：`docs/reverse/workrally/login.md` 增补 §13「CDP 读登录窗 cookie 的版本兼容」；`README.md` 补模型总数 67 条（`scripts/check.mjs` 要求）。
+- 验证：`node --test "tests/*.test.mjs"` 144 项全绿；`node scripts/check.mjs .` 通过 225 · 失败 0。
+
 ## 0.1.13 — 2026-12-12
 
 额度窗口名不再与 `pool` 重复：以前显示「免费额度 今日免费额度」与「余额 积分 0」，同一单位两个窗口的 `pool` 被宿主编在名称前，词重复读不通。

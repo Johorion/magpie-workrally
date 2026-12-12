@@ -89,16 +89,21 @@ async function probeWindow(port) {
   }
 }
 
-async function browserCookies(port) {
-  const versionResponse = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(LOCAL_PROBE_TIMEOUT_MS) })
+async function browserCookies(port, { doFetch = fetch, connect = openDevToolsConnection } = {}) {
+  const versionResponse = await doFetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(LOCAL_PROBE_TIMEOUT_MS) })
   if (!versionResponse.ok) return []
   const version = await versionResponse.json()
   const socketUrl = String(version?.webSocketDebuggerUrl ?? "")
   if (!socketUrl) return []
-  const connection = await openDevToolsConnection(socketUrl, { timeoutMs: CDP_TIMEOUT_MS })
+  const connection = await connect(socketUrl, { timeoutMs: CDP_TIMEOUT_MS })
   try {
-    const result = await connection.send("Network.getAllCookies", {}, { timeoutMs: CDP_TIMEOUT_MS })
-    return Array.isArray(result?.cookies) ? result.cookies : []
+    // Chrome 158 起 browser 目标不再提供 Network.getAllCookies（实测返回 "wasn't found"），
+    // 登录窗就一直读不到 cookie、插件停在「等待登录完成」。Storage.getCookies 是等价的
+    // browser 级命令：先试它，再回退旧命令以兼容旧版 Chromium。
+    const stored = await connection.send("Storage.getCookies", {}, { timeoutMs: CDP_TIMEOUT_MS }).catch(() => null)
+    if (Array.isArray(stored?.cookies) && stored.cookies.length > 0) return stored.cookies
+    const legacy = await connection.send("Network.getAllCookies", {}, { timeoutMs: CDP_TIMEOUT_MS }).catch(() => null)
+    return Array.isArray(legacy?.cookies) ? legacy.cookies : []
   } finally {
     connection.close()
   }
@@ -555,4 +560,4 @@ export async function importAccounts(texts, { signal } = {}) {
   })
 }
 
-export const _internal = { probeWindow, loginCookieNames, isLoggedIn, createLoginMethods, readCookieValues, defaultSqliteReaders }
+export const _internal = { probeWindow, browserCookies, loginCookieNames, isLoggedIn, createLoginMethods, readCookieValues, defaultSqliteReaders }

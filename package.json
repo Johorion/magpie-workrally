@@ -1,6 +1,6 @@
 {
   "name": "magpie-workrally",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "WorkRally 的 magpie 供应商：纯 HTTP 接入，不常驻浏览器；支持浏览器登录与 cookie 导入，提供聊天、任务与积分额度。",
   "type": "module",
   "main": "./index.mjs",
