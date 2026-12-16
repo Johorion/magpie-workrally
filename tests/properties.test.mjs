@@ -446,7 +446,7 @@ test("额度窗口七行判定：至多一个窗口，余额与总量互斥，�
   }
 })
 
-test("今日额度不变量：池互斥、窗口不同名、余额字段存在就出余额窗口（含 0）", () => {
+test("每日免费积分不变量：池互斥、窗口不同名、余额字段存在就出余额窗口（含 0）", () => {
   const random = makeRandom(0x7f31c2)
   const totalAmounts = [undefined, null, "", "0", "-1", "1", "100", "1.2k", 100]
   const usedAmounts = [undefined, null, "", "0", "2", "130", 2]
@@ -476,31 +476,14 @@ test("今日额度不变量：池互斥、窗口不同名、余额字段存在�
     assert.equal(new Set(names).size, names.length, `case ${index}: 窗口同名 ${JSON.stringify(names)}`)
     assert.ok(names.every((name) => !name.includes("day-free")), `case ${index}: 窗口名含 day-free`)
     const freeWindows = windows.filter((window) => window.name === quotaInternal.freeQuotaWindowName)
-    assert.ok(freeWindows.length <= 1, `case ${index}: 出现多个今日额度窗口`)
-    const balanceWindows = windows.filter((window) => window.pool === "余额")
-    assert.ok(balanceWindows.length <= 1, `case ${index}: 出现多个余额窗口`)
+    assert.ok(freeWindows.length <= 1, `case ${index}: 出现多个每日免费积分窗口`)
+    assert.ok(windows.every((window) => !("pool" in window)), `case ${index}: 窗口不应带 pool`)
     if (freeWindows.length === 0) {
-      assert.equal(balanceWindows.length, 0, `case ${index}: 无免费窗口时不应出现余额窗口`)
-      assert.ok(windows.every((window) => !("pool" in window)), `case ${index}: 无免费窗口时不应带 pool`)
       assert.equal(freeWindow, null, `case ${index}: 免费窗口缺失却出现免费窗口`)
       continue
     }
-    if (windows.length === 1) {
-      assert.equal("pool" in windows[0], false, `case ${index}: 单窗口不应带 pool`)
-    } else {
-      assert.ok(
-        windows.every((window) => typeof window.pool === "string" && window.pool !== ""),
-        `case ${index}: 多窗口应各带 pool`,
-      )
-      assert.equal(new Set(windows.map((window) => window.pool)).size, windows.length, `case ${index}: 多窗口 pool 重复`)
-      for (const window of windows) {
-        assert.equal(
-          window.name.includes(window.pool),
-          false,
-          `case ${index}: 窗口名 ${window.name} 重复了 pool ${window.pool}`,
-        )
-      }
-    }
+    const balanceWindows = windows.filter((window) => "balance" in window)
+    assert.ok(balanceWindows.length <= 1, `case ${index}: 出现多个余额窗口`)
     const free = freeWindows[0]
     assert.equal(free.name, quotaInternal.freeQuotaWindowName, `case ${index}: 免费窗口名不对`)
     assert.equal(free.unit, "积分", `case ${index}: 免费窗口单位不对`)
@@ -520,8 +503,6 @@ test("今日额度不变量：池互斥、窗口不同名、余额字段存在�
       `case ${index}: 余额窗口数与余额不一致`,
     )
     if (hasBalance) {
-      assert.equal(free.pool, "免费额度", `case ${index}: 免费窗口 pool 不对`)
-      assert.equal(balanceWindows[0].pool, "余额", `case ${index}: 余额窗口 pool 不对`)
       assert.equal(balanceWindows[0].balance, balance, `case ${index}: 余额窗口数值不对`)
       assert.equal(balanceWindows[0].unit, "积分", `case ${index}: 余额窗口单位不对`)
       assert.equal("free" in balanceWindows[0], false, `case ${index}: 余额窗口带 free`)

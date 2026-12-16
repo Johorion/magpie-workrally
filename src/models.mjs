@@ -112,6 +112,7 @@ function chatModelEntry(row) {
   const { name, tag } = modelNameOf(row, id)
   const priceMark = priceMarkOf(row)
   const efforts = reasoningEffortsOf(row)
+  const toolcall = toBooleanFlag(row?.supportsTools)
   const entry = {
     id,
     name,
@@ -120,11 +121,15 @@ function chatModelEntry(row) {
       context: listedContext || CONSERVATIVE_LIMIT.context,
       output: listedOutput || CONSERVATIVE_LIMIT.output,
     },
+    reasoning: efforts.length > 0,
+    tool_call: toolcall,
+    toolcall,
+    modalities: { input: ["text", ...(vision ? ["image"] : [])], output: ["text"] },
     capabilities: {
       reasoning: efforts.length > 0,
-      toolcall: toBooleanFlag(row?.supportsTools),
-      input: { text: true, image: vision },
-      output: { text: true },
+      toolcall,
+      input: { text: true, image: vision, audio: false, video: false, pdf: false },
+      output: { text: true, image: false, audio: false, video: false, pdf: false },
     },
     ...priceMark,
   }
@@ -152,11 +157,15 @@ function embeddingModelEntry(model) {
     name: model.id,
     api: { id: model.id, url: PATHS.embeddingsHost, npm: OPENAI_COMPATIBLE },
     limit: { context: model.context, output: 1 },
+    reasoning: false,
+    tool_call: false,
+    toolcall: false,
+    modalities: { input: ["text"], output: [] },
     capabilities: {
       reasoning: false,
       toolcall: false,
-      input: { text: true },
-      output: { embedding: true, text: false },
+      input: { text: true, image: false, audio: false, video: false, pdf: false },
+      output: { text: false, image: false, audio: false, video: false, pdf: false, embedding: true },
     },
   }
 }
@@ -170,13 +179,16 @@ function audioModelEntry(id, name) {
     id,
     name,
     api: { id, url: PATHS.audioSpeech, npm: OPENAI_COMPATIBLE },
+    reasoning: false,
+    tool_call: false,
+    toolcall: false,
     capabilities: {
       reasoning: false,
       toolcall: false,
-      input: { text: true },
-      output: { audio: true, text: false },
+      input: { text: true, image: false, audio: false, video: false, pdf: false },
+      output: { text: false, image: false, audio: true, video: false, pdf: false },
     },
-    modalities: { output: ["audio"] },
+    modalities: { input: ["text"], output: ["audio"] },
   }
 }
 
@@ -189,31 +201,38 @@ function taskModelEntry(row) {
   const isSpeech = hasCapability(capabilities, CAPABILITIES.speech)
   if (!isImage && !isVideo && !isSpeech) return null
   const { name, tag } = modelNameOf(row, id)
+  const input = { text: true, image: false, audio: false, video: false, pdf: false }
   const entry = isImage
     ? {
         id,
         name,
         api: { id, url: PATHS.imageGenerations, npm: OPENAI_COMPATIBLE },
+        reasoning: false,
+        tool_call: false,
+        toolcall: false,
         capabilities: {
           reasoning: false,
           toolcall: false,
-          input: { text: true },
-          output: { image: true, text: false },
+          input,
+          output: { text: false, image: true, audio: false, video: false, pdf: false },
         },
-        modalities: { output: ["image"] },
+        modalities: { input: ["text"], output: ["image"] },
       }
     : isVideo
       ? {
           id,
           name,
           api: { id, url: PATHS.videos, npm: OPENAI_COMPATIBLE },
+          reasoning: false,
+          tool_call: false,
+          toolcall: false,
           capabilities: {
             reasoning: false,
             toolcall: false,
-            input: { text: true },
-            output: { video: true, text: false },
+            input,
+            output: { text: false, image: false, audio: false, video: true, pdf: false },
           },
-          modalities: { output: ["video"] },
+          modalities: { input: ["text"], output: ["video"] },
         }
       : audioModelEntry(id, name)
   if (tag) entry.tag = tag
@@ -230,10 +249,11 @@ function parseJson(text) {
 
 async function fetchChatModels({ auth, signal }) {
   const response = await request({ auth, path: PATHS.chatModels, method: "GET", baseURL: SERVER, signal })
-  if (!response.ok) throw failureFromResponse(response, parseJson(await response.text().catch(() => "")))
-  const payload = await response.json().catch(() => null)
+  const text = await response.text().catch(() => "")
+  const payload = parseJson(text)
+  if (!response.ok) throw failureFromResponse(response, payload, text)
   const code = Number(payload?.code ?? 0)
-  if (Number.isFinite(code) && code !== 0) throw failureFromResponse(response, payload)
+  if (Number.isFinite(code) && code !== 0) throw failureFromResponse(response, payload, text)
   const rows = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : []
   const entries = rows.map(chatModelEntry).filter(Boolean)
   if (entries.length === 0) throw new RallyError("模型目录为空", { status: 502, code: "empty_catalog" })
@@ -263,18 +283,20 @@ function modelsById(models) {
 }
 
 export async function listModels({ auth, signal }) {
-  const chatModels = await fetchChatModels({ auth, signal })
+  const [chatResult, taskResult] = await Promise.allSettled([
+    fetchChatModels({ auth, signal }),
+    fetchTaskModels({ auth, signal }),
+  ])
+  if (chatResult.status === "rejected") throw chatResult.reason
   const embeddings = embeddingModels()
-  try {
-    const taskModels = await fetchTaskModels({ auth, signal })
-    return modelsById([...chatModels, ...taskModels, ...embeddings])
-  } catch (error) {
-    if (signal?.aborted) throw error
-    const models = modelsById([...chatModels, ...embeddings])
-    models[Symbol.for("magpie.fellBack")] = true
-    models[Symbol.for("magpie.fellBackWhy")] = "任务模型目录获取失败，仅显示聊天与嵌入模型"
-    return models
+  if (taskResult.status === "fulfilled") {
+    return modelsById([...chatResult.value, ...taskResult.value, ...embeddings])
   }
+  if (signal?.aborted) throw taskResult.reason
+  const models = modelsById([...chatResult.value, ...embeddings])
+  models[Symbol.for("magpie.fellBack")] = true
+  models[Symbol.for("magpie.fellBackWhy")] = "任务模型目录获取失败，仅显示聊天与嵌入模型"
+  return models
 }
 
 export const _internal = {

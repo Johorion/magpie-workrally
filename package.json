@@ -1,14 +1,13 @@
 {
   "name": "magpie-workrally",
-  "version": "0.1.14",
-  "description": "WorkRally 的 magpie 供应商：纯 HTTP 接入，不常驻浏览器；支持浏览器登录与 cookie 导入，提供聊天、任务与积分额度。",
+  "version": "0.1.21",
+  "description": "Magpie provider for WorkRally over pure HTTP: browser sign-in, cookie import, chat, tasks and credit usage.",
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
   "files": [
     "index.mjs",
-    "src",
-    "docs"
+    "src"
   ],
   "keywords": [
     "magpie",
@@ -36,25 +35,21 @@
         "appId": "workrally",
         "clientVersion": "0.9.27",
         "subscription": {
-          "hasSubscription": false,
+          "hasSubscription": true,
+          "plans": [
+            "免费版",
+            "普通会员",
+            "高级会员",
+            "超级会员",
+            "至尊会员"
+          ],
           "billing": "积分",
-          "source": "/zenstudio/api/trpc/Billing/GetBalance"
+          "source": "/zenstudio/api/trpc/Member/GetMember；member_level 按网站会员页套餐目录取名；2026-12-13 实测"
         },
         "systemPrompt": {
           "source": "用户可改，未设置；%USERPROFILE%\\.workrally\\agents\\personal\\PERSONA.md；客户端「个性化 → 人设描述」可编辑"
         }
       }
     }
-  },
-  "author": {
-    "name": "Johorion"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/Johorion/magpie-workrally.git"
-  },
-  "homepage": "https://github.com/Johorion/magpie-workrally#readme",
-  "bugs": {
-    "url": "https://github.com/Johorion/magpie-workrally/issues"
   }
 }

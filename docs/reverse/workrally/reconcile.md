@@ -59,12 +59,12 @@
 | 今日免费额度：`amount` 或 `used` 缺失、或 `amount <= 0` → 不出该窗口 | `src/quota.mjs:167-182`（`freeQuotaWindowOf`） | 新增 | 已加 |
 | 今日免费额度：`mode === "credit"` 表示赠送积分，窗口带 `free: true` | `src/quota.mjs:180` | 新增 | 已加；其余窗口不带 `free`（官方文档 2026-12-12 新增窗口字段 `free`） |
 | 今日免费额度：余额字段存在就额外出余额窗口，余额 0 也显示 0（8.2 第 1 行） | `src/quota.mjs:205-210`（`quotaWindowsWithFree`） | 新增 | 已改：0.1.12 去掉余额 > 0 的条件；无免费窗口时仍走七行判定 |
-| 额度窗口 `pool`：构造窗口时不设，构造完成后按 `unit` 分组，同一单位出现 2 个及以上窗口才给这些窗口设中文 `pool`（免费额度窗口 `免费额度`、余额窗口 `余额`），其余不设 | `src/quota.mjs:184-203`（`poolLabelOfWindow`、`applyPoolLabels`） | 新增 | 已加：单窗口不设 `pool`。窗口名避开 pool 词：免费额度窗口 `今日额度`、余额窗口 `积分`，宿主拼成「免费额度 · 今日额度」与「余额 · 积分」；0.1.13 之前免费窗口名是「今日免费额度」，与 `pool: "免费额度"` 拼出「免费额度 今日免费额度」重复 |
+| 额度窗口 `pool`：任何窗口都不设 | `src/quota.mjs` 的 `quotaWindowsWithFree` | 修订（0.1.14） | 宿主把 `pool` 当作「共用一份额度的模型组」：账号里只要有一个窗口带 `pool`，整个账号的窗口就按组重排，每组先画组标签。0.1.13 的 `applyPoolLabels` 已删除。窗口名：免费额度窗口 `每日免费积分`、余额窗口 `积分` |
 | 今日免费额度：60 秒缓存，按账号分桶，失败不缓存也不影响其余额度 | `src/quota.mjs:212-250`（缓存与 `loadFreeQuotaItems`） | 新增 | 已加；上限 200 条，与客户端一致 |
 
-`total_quota = -1` 只表示企业未设总额度上限，不等于「不限额」，也不表示有积分。本机账号余额 0，聊天与任务真实调用返回 402 `insufficient_quota`；嵌入调用在余额 0 时返回 200（实测，见 §6）。
+`total_quota = -1` 只表示企业未设总额度上限，不等于「不限额」，也不表示有积分。本机账号余额 0。2026-12-12 聊天与任务调用返回过 402 `insufficient_quota`（见 §6）；2026-12-13 实测聊天返回 200，消耗明细该轮 `amount:"0"`。余额 0 时聊天是否可用由上游决定，插件不做本地判断。
 
-### 3.1 今日免费额度（插件窗口名「今日额度」）
+### 3.1 今日免费额度（插件窗口名「每日免费积分」）
 
 | 项 | 结论 | 证据 |
 |---|---|---|
@@ -72,11 +72,13 @@
 | 哨兵模型 | `hym2apfiwy`。只有它能拿到 `activity_quotas`；用真实 chat 模型（`deepseek-v4.1-flash-official`）询价返回 `results[*].activity_quotas: []` | `live/quota-now-20261212/pricing-deepseek.json`、`free-quota-before.json`（2026-12-12 实测） |
 | 读取位置 | `response.results[0].activity_quotas`（根上也可能出现 `activity_quotas`，插件两处都读） | `live/quota-now-20261212/free-quota-before.json` 的 `pricing.hym2apfiwy.json.response.results.0` |
 | 字段 | `{activity_id, mode, cycle, amount, used, remaining}`：`amount` 本周期总量、`used` 已用、`remaining` 剩余、`cycle` 周期、`mode` 额度类型（`credit` = 赠送积分） | 同上 |
-| 实测值（2026-12-12，账号 `baijiu`） | `[{"activity_id":"0dezm3q79n6qfzrp52lyk61","mode":"credit","cycle":"day","amount":"100","used":"2","remaining":"98"}]` | `live/quota-now-20261212/free-quota-report.json` |
-| 插件窗口 | `{name:"今日额度", amount: used, limit: amount, used: used/amount 百分比（可 >100，不截断）, unit:"积分", free:true（mode === "credit" 时）}`，单窗口不设 `pool`，不给 `display`；与余额窗口并存时带 `pool: "免费额度"` | `src/quota.mjs:167-182` |
+| 实测值（2026-12-12，账号 `Johorion`） | `[{"activity_id":"0dezm3q79n6qfzrp52lyk61","mode":"credit","cycle":"day","amount":"100","used":"2","remaining":"98"}]` | `live/quota-now-20261212/free-quota-report.json` |
+| 实测值（2026-12-13，同一账号） | `[{"activity_id":"0dezm3q79n6qfzrp52lyk61","mode":"credit","cycle":"day","amount":"100","used":"0","remaining":"100"}]`，仍只有 1 条；一轮对话后 `used` 仍为 0，该轮消耗记录 `amount:"0"` | 2026-12-13 只读探测与对话对照（`quota-tasks.md` A1） |
+| 插件窗口 | `{name:"每日免费积分", amount: used, limit: amount, used: used/amount 百分比（可 >100，不截断）, unit:"积分", free:true（mode === "credit" 时）}`，不设 `pool`，不给 `display` | `src/quota.mjs:167-182` |
 | 缺值处置 | `amount` 或 `used` 缺失、或 `amount <= 0` → 不出该窗口，回落七行判定 | `src/quota.mjs:172` |
-| 与余额窗口 | 有免费窗口时：余额字段存在就额外出余额窗口（`name:"积分"`），余额 0 显示 0（8.2 第 1 行）。两个窗口同单位时 `pool` 分别为 `免费额度`、`余额`，宿主显示「免费额度 · 今日额度」与「余额 · 积分」；单窗口不设 `pool` | `src/quota.mjs:184-210` |
+| 与余额窗口 | 有免费窗口时：余额字段存在就额外出余额窗口（`name:"积分"`），余额 0 显示 0（8.2 第 1 行）。两个窗口都不设 `pool`，分别显示「每日免费积分」与「积分」 | `src/quota.mjs` 的 `quotaWindowsWithFree` |
 | 60 秒缓存 | 按账号分桶缓存 60 秒，上限 200 条；失败不缓存、不影响其它额度 | `src/quota.mjs:212-250`；客户端同款 60 秒 / 200 条（`main.js:2366:8570`） |
+| 套餐显示 | `usage` 顶层 `plan` 取 `Member/GetMember` 的 `member_level` 对应的网站套餐名；付费等级另有 `until`（`members[].end_at`）与 `renew`（`auto_renewal`）。入口钩子必须透传整个返回值 | `src/quota.mjs` 的 `subscriptionOf`、`index.mjs` 的 `auth.usage`；`quota-tasks.md` A7 | 新增（0.1.16）；0.1.17 修入口只取 `windows` 导致套餐丢失 | 已加；本机账号实测 `member_free`；入口钩子测试断言 `plan: "免费版"` |
 | 展示点 | 每轮完成后客户端显示「项目本日剩余免费额度 N 积分」，N = `amount - used`；只在 `status === "ready"`、`mode === "credit"`、两值都有时显示 | `main-Cn3QhKuG.js:5506`（`Sms` / `wms`） |
 | `used` 随用量递增 | **推断**：只取到一个账号一次快照（used=2），未在两次用量之间对比 | 无 |
 
@@ -107,7 +109,7 @@
 
 ## 6. 实测记录与未验证
 
-### 6.1 embedding 与 rerank 真实调用（2026-12-11，本机已登录 Cookie，`baijiu`）
+### 6.1 embedding 与 rerank 真实调用（2026-12-11，本机已登录 Cookie，`Johorion`）
 
 | 请求 | 状态 | 响应要点 |
 |---|---|---|
@@ -131,7 +133,7 @@
 
 ## 7. 插件级真实调用（0.1.6，未落宿主）
 
-`loader.fetch` 直接调用，账号为本机 `baijiu`：
+`loader.fetch` 直接调用，账号为本机 `Johorion`：
 
 | 项 | 结果 |
 |---|---|
@@ -151,7 +153,7 @@
 |---|---|---|
 | `systemPrompt` | 用户可改，不设置首行。清单只写 `source`，`firstLine` 死键已删除 | 人设文件 `%USERPROFILE%\.workrally\agents\personal\PERSONA.md`（`structure.md:106`、`chat-protocol.md:146`）；设置页人设编辑框与 `savePersona`（`chat-protocol.md:157`）；断言 `tests/manifest.test.mjs` |
 | `subscription.billing` | `积分`。渠道只有积分余额与可选额度管控，没有 plan、到期、续费 | `credit_balances[].name` 含「积分」，`GetBalance` 返回 `balance`（`quota-tasks.md` A5、A6）；单位词同 `src/quota.mjs:3-4` |
-| `subscription.hasSubscription` | `false` | `quota-tasks.md` A6：客户端不解析会员等级、到期、续费 |
+| `subscription.hasSubscription` | `true`；`plans` 为 免费版、普通会员、高级会员、超级会员、至尊会员 | `quota-tasks.md` A7：`Member/GetMember` 的 `member_level` 决定套餐；2026-12-13 实测本机账号 `member_free` |
 
 ## 9. 排除清单
 
@@ -216,12 +218,12 @@ exit=0
 - 额度 402：本机真实账号积分余额 0，聊天与任务调用返回 HTTP 402 `insufficient_quota`（`captures/402-insufficient-quota.json`），沙箱即使登录也拿不到成功样本。
 - 未登录时 `provider.models` 抛固定文案「所有账号已退出登录，请重新登录」（skill 6.6 第 4 条），所以 `plugin list` 的 `providers` 为空。
 
-真实宿主替代证据（本机 0.1.6184，已登录 `baijiu`）：
+真实宿主替代证据（本机 0.1.6184，已登录 `Johorion`）：
 
 | 命令 | 输出 |
 |---|---|
-| `magpie plugin list` | `D:\AI\magpie\magpie-workrally  on` / `workrally (WorkRally, 67 models)  signed in as baijiu` |
-| `magpie quota --json`（workrally 项） | `{"provider":"workrally","name":"WorkRally","kind":"subscription","user":"baijiu","windows":[{"name":"积分","used":0,"remaining":100,"unit":"积分","balance":0,...}],...}` |
+| `magpie plugin list` | `D:\AI\magpie\magpie-workrally  on` / `workrally (WorkRally, 67 models)  signed in as Johorion` |
+| `magpie quota --json`（workrally 项） | `{"provider":"workrally","name":"WorkRally","kind":"subscription","user":"Johorion","windows":[{"name":"积分","used":0,"remaining":100,"unit":"积分","balance":0,...}],...}` |
 | `magpie models \| grep -c "workrally/"` | `24` |
 
 结论：插件在宿主里加载、登录、列 67 条模型、出额度窗口；沙箱只验证了加载与方法选择，聊天与额度成功样本仍缺（402）。

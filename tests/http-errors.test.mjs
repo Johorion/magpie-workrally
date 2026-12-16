@@ -135,3 +135,98 @@ test("成功信封不误判为业务错误", () => {
   assert.equal(businessFailureOf({ status: 200 }, { code: 0, ack: 1 }), null)
   assert.equal(businessFailureOf({ status: 200 }, { results: [] }), null)
 })
+
+async function sendChatResponse(status, body, headers = {}) {
+  restoreFetch?.()
+  stubFetch(async () => new Response(body, { status, headers }))
+  const hooks = plugin.server()
+  const loader = await hooks.auth.loader(async () => ({ cookie: "koa:sess=a; zaccesstoken=b" }))
+  return loader.fetch("https://workrally.qq.com/v1/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "hy4", messages: [{ role: "user", content: "你好" }] }),
+  })
+}
+
+test("非 2xx 原样透传状态与正文，401 只在有登录失效证据时写 expired", async () => {
+  const bare = await sendChatResponse(401, "denied", { "content-type": "text/plain" })
+  assert.equal(bare.status, 401)
+  assert.equal(bare.headers.get("x-magpie-sign-in"), null)
+  assert.equal(await bare.text(), "denied")
+
+  const evidenceBody = JSON.stringify({ code: "401", msg: "登录失效，请重新登录！" })
+  const expired = await sendChatResponse(401, evidenceBody, { "content-type": "application/json" })
+  assert.equal(expired.status, 401)
+  assert.equal(expired.headers.get("x-magpie-sign-in"), "expired")
+  assert.equal(await expired.text(), evidenceBody)
+
+  const quotaBody = JSON.stringify({ error: { message: "企业积分余额不足，请联系管理员充值", type: "insufficient_quota" } })
+  const quota = await sendChatResponse(402, quotaBody, { "content-type": "application/json" })
+  assert.equal(quota.status, 402)
+  assert.equal(quota.headers.get("x-magpie-sign-in"), "kept")
+  assert.equal(await quota.text(), quotaBody)
+
+  const forbidden = await sendChatResponse(403, "forbidden", { "content-type": "text/plain" })
+  assert.equal(forbidden.status, 403)
+  assert.equal(forbidden.headers.get("x-magpie-sign-in"), null)
+  assert.equal(await forbidden.text(), "forbidden")
+
+  const missing = await sendChatResponse(404, "not found", { "content-type": "text/plain" })
+  assert.equal(missing.status, 404)
+  assert.equal(await missing.text(), "not found")
+
+  const limitedBody = JSON.stringify({ msg: "请求过于频繁" })
+  const limited = await sendChatResponse(429, limitedBody, {
+    "content-type": "application/json",
+    "retry-after": "19",
+  })
+  assert.equal(limited.status, 429)
+  assert.equal(limited.headers.get("retry-after"), "19")
+  assert.equal(await limited.text(), limitedBody)
+
+  for (const status of [500, 503, 504]) {
+    const html = `<html>${status}</html>`
+    const serverError = await sendChatResponse(status, html, { "content-type": "text/html" })
+    assert.equal(serverError.status, status)
+    assert.equal(serverError.headers.get("content-type"), "text/html")
+    assert.equal(await serverError.text(), html)
+  }
+})
+
+test("未知模型原样交给上游，非 2xx 透传上游原文", async () => {
+  restoreFetch?.()
+  let sentBody = null
+  stubFetch(async (request) => {
+    sentBody = await request.text()
+    return new Response(JSON.stringify({ code: -1, message: "不支持的模型: unknown-model" }), {
+      status: 400,
+      headers: { "content-type": "application/json" },
+    })
+  })
+  const hooks = plugin.server()
+  const loader = await hooks.auth.loader(async () => ({ cookie: "koa:sess=a; zaccesstoken=b" }))
+  const response = await loader.fetch("https://workrally.qq.com/v1/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "unknown-model", messages: [{ role: "user", content: "你好" }] }),
+  })
+  assert.equal(JSON.parse(sentBody).model, "unknown-model")
+  assert.equal(response.status, 400)
+  assert.equal((await response.json()).message, "不支持的模型: unknown-model")
+})
+
+test("HTTP 200 聊天业务错误按语义映射并保留上游 message", async () => {
+  const body = JSON.stringify({ code: 402, msg: "积分不足 请充值" })
+  restoreFetch?.()
+  stubFetch(async () => new Response(body, { status: 200, headers: { "content-type": "application/json" } }))
+  const hooks = plugin.server()
+  const loader = await hooks.auth.loader(async () => ({ cookie: "koa:sess=a; zaccesstoken=b" }))
+  const response = await loader.fetch("https://workrally.qq.com/v1/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "hy4", messages: [{ role: "user", content: "你好" }] }),
+  })
+  assert.equal(response.status, 402)
+  assert.equal(response.headers.get("x-magpie-sign-in"), "kept")
+  assert.equal((await response.json()).error.message, "积分不足 请充值")
+})

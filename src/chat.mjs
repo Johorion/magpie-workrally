@@ -70,13 +70,16 @@ export async function chat({ auth, body, effort, signal }) {
     return errorResponse(error)
   }
   if (!upstream.ok) {
-    const payload = parseObject(await upstream.text().catch(() => ""))
-    return errorResponse(failureFromResponse(upstream, payload))
+    const text = await upstream.text().catch(() => "")
+    const payload = parseObject(text)
+    return errorResponse(failureFromResponse(upstream, payload, text))
   }
   const contentType = upstream.headers.get("content-type") || ""
   if (!contentType.includes("text/event-stream")) {
-    const payload = parseObject(await upstream.clone().text().catch(() => ""))
-    if (isBusinessFailure(payload)) return errorResponse(failureFromResponse(upstream, payload))
+    const text = await upstream.clone().text().catch(() => "")
+    const payload = parseObject(text)
+    const failure = businessFailureOf(upstream, payload, text)
+    if (failure) return errorResponse(failure)
   }
   return passthroughResponse(upstream)
 }

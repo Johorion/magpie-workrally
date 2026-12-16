@@ -4,27 +4,47 @@ import { SERVER, clientVersion, provider } from "./manifest.mjs"
 export const ERROR_TEXT = Object.freeze({
   signInMissing: "所有账号已退出登录，请重新登录",
   signInExpired: "所有账号已退出登录，请重新登录",
-  creditsExhausted: `${provider.name} 积分不足`,
   invalidRequest: `${provider.name} 请求参数不正确`,
-  upstreamFailed: `${provider.name} 上游返回错误`,
   networkFailed: `${provider.name} 网络连接失败`,
-  ipRestricted: `${provider.name} 当前登录 IP 不支持该应用`,
   browserMissing: "没有找到 Chromium 内核浏览器，请先安装 Chrome、Edge 或其它 Chromium 浏览器",
   unsupportedEndpoint: `${provider.name} 插件不支持该接口`,
 })
 
-const SIGN_IN_PATTERN = /登录失效|登录已失效|请重新登录|重新登录/u
-const QUOTA_PATTERN = /积分不足|余额不足|额度不足|额度已用尽|insufficient_quota|insufficient_balance|quota_exceeded/i
+const SIGN_IN_PATTERN =
+  /登录失效|登录已失效|请重新登录|重新登录|未登录|未认证|登录态|token\s*(?:已)?过期|令牌.*过期|invalid\s+token|token\s+expired/iu
+const QUOTA_PATTERN =
+  /积分不足|余额不足|额度不足|额度已用尽|用量耗尽|积分已用完|请先增购|欠费|insufficient[_\s-]?(?:quota|credits?|balance)|quota[_\s-]?exceeded/iu
+const RATE_LIMIT_PATTERN = /请求过于频繁|限流|rate[_\s-]?limit|too\s+many\s+requests/iu
+const PERMISSION_PATTERN = /permission[_\s-]?(?:error|denied)|forbidden/iu
+const NOT_FOUND_PATTERN = /not[_\s-]?found/iu
 const JSON_BODY_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"])
 
 export class RallyError extends Error {
-  constructor(message, { status = 502, code = "", signIn = "", body = "" } = {}) {
+  constructor(
+    message,
+    {
+      status = 502,
+      code = "",
+      signIn = "",
+      body = "",
+      upstreamStatus = 0,
+      rawBody = "",
+      contentType = "",
+      retryAfter = "",
+      passthrough = false,
+    } = {},
+  ) {
     super(message)
     this.name = "RallyError"
     this.status = status
     this.code = code
     this.signIn = signIn
     this.body = body
+    this.upstreamStatus = upstreamStatus
+    this.rawBody = rawBody
+    this.contentType = contentType
+    this.retryAfter = retryAfter
+    this.passthrough = passthrough
   }
 }
 
@@ -139,40 +159,15 @@ export async function request({ auth, path, method = "POST", body, headers, sign
 }
 
 function failureMessage(payload, fallback) {
-  const candidates = [payload?.error?.message, payload?.msg, payload?.message, payload?.error?.msg]
+  const candidates = [payload?.error?.message, payload?.msg, payload?.message, payload?.error?.msg, payload?.detail]
   for (const candidate of candidates) {
     const text = String(candidate ?? "").trim()
     if (text) return text
   }
-  return fallback
+  return String(fallback ?? "")
 }
 
-export function failureFromResponse(response, payload) {
-  const status = Number(response?.status) || 502
-  const message = failureMessage(payload, "")
-  const envelopeCode = Number(payload?.error?.code ?? payload?.code)
-  const code = String(payload?.error?.code ?? payload?.code ?? payload?.retCode ?? "").trim()
-  if (status === 401 || envelopeCode === 401 || SIGN_IN_PATTERN.test(message)) {
-    return new RallyError(ERROR_TEXT.signInExpired, { status: 401, code: code || "401", signIn: "expired", body: message })
-  }
-  if (status === 402 || envelopeCode === 402 || QUOTA_PATTERN.test(message)) {
-    return new RallyError(ERROR_TEXT.creditsExhausted, { status: 402, code: code || "402", signIn: "kept", body: message })
-  }
-  if (status === 403 || envelopeCode === 403) {
-    return new RallyError(message || ERROR_TEXT.ipRestricted, { status: 403, code: code || "403", body: message })
-  }
-  if (status === 404 || envelopeCode === 404) {
-    return new RallyError(message || "对象不可用", { status: 404, code: code || "404", body: message })
-  }
-  if (status === 429 || envelopeCode === 429) {
-    return new RallyError(message || ERROR_TEXT.upstreamFailed, { status: 429, code: code || "429", body: message })
-  }
-  if (status >= 500) return new RallyError(message || ERROR_TEXT.upstreamFailed, { status, code, body: message })
-  if (status >= 400) return new RallyError(message || ERROR_TEXT.invalidRequest, { status, code, body: message })
-  return new RallyError(message || ERROR_TEXT.upstreamFailed, { status: 502, code, body: message })
-}
-
-function declaredBusinessCode(payload) {
+function payloadCode(payload) {
   for (const value of [payload?.error?.code, payload?.code, payload?.retCode]) {
     if (value === undefined || value === null || value === "") continue
     if (typeof value === "number" && Number.isFinite(value)) return value
@@ -181,20 +176,82 @@ function declaredBusinessCode(payload) {
   return undefined
 }
 
-function errorBodyText(payload) {
-  const value = payload?.error
-  if (!value || typeof value !== "object") return ""
-  for (const candidate of [value.message, value.msg, value.type]) {
-    if (typeof candidate === "string" && candidate.trim()) return candidate.trim()
-  }
-  return ""
+function payloadType(payload) {
+  const value = payload?.error?.type ?? payload?.type
+  return typeof value === "string" ? value.trim() : ""
 }
 
-export function businessFailureOf(response, payload) {
+function hasSignInEvidence(code, type, message) {
+  if (Number(code) === 401) return true
+  if (/authentication_error|unauthorized/iu.test(String(type))) return true
+  return SIGN_IN_PATTERN.test(String(message || ""))
+}
+
+function businessStatusOf(code, type, message) {
+  const numeric = Number(code)
+  if (numeric === 401) return 401
+  if (numeric === 402) return 402
+  if (numeric === 403) return 403
+  if (numeric === 404) return 404
+  if (numeric === 429) return 429
+  if (numeric === 400) return 400
+  const signal = `${type} ${message}`
+  if (SIGN_IN_PATTERN.test(signal) || /authentication_error|unauthorized/iu.test(signal)) return 401
+  if (QUOTA_PATTERN.test(signal)) return 402
+  if (RATE_LIMIT_PATTERN.test(signal)) return 429
+  if (PERMISSION_PATTERN.test(signal)) return 403
+  if (NOT_FOUND_PATTERN.test(signal)) return 404
+  return 502
+}
+
+export function failureFromResponse(response, payload, rawText) {
+  const status = Number(response?.status) || 0
+  const message = failureMessage(payload, rawText)
+  const code = payloadCode(payload)
+  const type = payloadType(payload)
+  if (status >= 400) {
+    const signIn =
+      status === 402 ? "kept" : status === 401 && hasSignInEvidence(code, type, message) ? "expired" : ""
+    const hasRaw = rawText !== undefined
+    return new RallyError(message, {
+      status,
+      code: code ?? String(status),
+      signIn,
+      body: message,
+      ...(hasRaw
+        ? {
+            upstreamStatus: status,
+            rawBody: String(rawText),
+            contentType: response?.headers?.get?.("content-type") || "",
+            retryAfter: response?.headers?.get?.("retry-after") || "",
+            passthrough: true,
+          }
+        : { retryAfter: response?.headers?.get?.("retry-after") || "" }),
+    })
+  }
+  const mappedStatus = businessStatusOf(code, type, message)
+  const signIn = mappedStatus === 401 ? "expired" : mappedStatus === 402 ? "kept" : ""
+  return new RallyError(message, {
+    status: mappedStatus,
+    code: code ?? String(mappedStatus),
+    signIn,
+    body: message,
+    retryAfter: response?.headers?.get?.("retry-after") || "",
+  })
+}
+
+export function businessFailureOf(response, payload, rawText) {
   if (!payload || typeof payload !== "object") return null
-  const code = declaredBusinessCode(payload)
-  if (code !== undefined) return Number(code) === 0 ? null : failureFromResponse(response, payload)
-  return errorBodyText(payload) ? failureFromResponse(response, payload) : null
+  const code = payloadCode(payload)
+  if (code !== undefined) {
+    if (Number(code) === 0) return null
+    if (typeof code === "string" && code === "0") return null
+    return failureFromResponse(response, payload, rawText)
+  }
+  const value = payload.error
+  return value && typeof value === "object" && (value.message || value.msg || value.type)
+    ? failureFromResponse(response, payload, rawText)
+    : null
 }
 
 export async function trpc({ auth, service, method, body, signal, baseURL } = {}) {
@@ -205,11 +262,12 @@ export async function trpc({ auth, service, method, body, signal, baseURL } = {}
     body: body ?? {},
     signal,
   })
-  const payload = parseObjectOrNull(await response.text())
-  if (!response.ok) throw failureFromResponse(response, payload)
-  if (!payload) throw new RallyError(ERROR_TEXT.upstreamFailed, { status: 502, code: "invalid_body" })
-  if (payload.error && Number(payload.error.code ?? 0) !== 0) throw failureFromResponse(response, payload)
-  if (payload.retCode !== undefined && Number(payload.retCode) !== 0) throw failureFromResponse(response, payload)
+  const text = await response.text()
+  const payload = parseObjectOrNull(text)
+  if (!response.ok) throw failureFromResponse(response, payload, text)
+  if (!payload) throw new RallyError(text || "上游返回空响应", { status: 502, code: "invalid_body" })
+  const failure = businessFailureOf(response, payload, text)
+  if (failure) throw failure
   return payload.response ?? {}
 }
 
@@ -229,12 +287,24 @@ function jsonResponse(value, status, headers) {
 }
 
 export function errorResponse(error) {
+  if (error?.passthrough) {
+    const status = error.upstreamStatus || error.status
+    const headers = new Headers()
+    if (error.contentType) headers.set("content-type", error.contentType)
+    if (error.retryAfter) headers.set("retry-after", error.retryAfter)
+    if (status === 402) headers.set("X-Magpie-Sign-In", "kept")
+    else if (status === 401 && error.signIn === "expired") headers.set("X-Magpie-Sign-In", "expired")
+    return new Response(error.rawBody ?? "", { status, headers })
+  }
   const declared = Number(error?.status)
   const status = Number.isInteger(declared) && declared >= 400 && declared <= 599 ? declared : 502
-  const signIn = status === 402 ? "kept" : status === 401 ? "expired" : String(error?.signIn ?? "")
-  const headers = signIn ? { "X-Magpie-Sign-In": signIn } : {}
+  const headers = {}
+  if (status === 402) headers["X-Magpie-Sign-In"] = "kept"
+  else if (status === 401 && error?.signIn === "expired") headers["X-Magpie-Sign-In"] = "expired"
+  if (status === 429 && error?.retryAfter) headers["retry-after"] = error.retryAfter
+  const message = String(error?.message ?? "").trim() ? String(error.message) : String(error?.body ?? "")
   return jsonResponse(
-    { error: { message: sanitizeText(error?.message ?? ERROR_TEXT.upstreamFailed), type: errorType(status), code: String(error?.code ?? "") } },
+    { error: { message, type: errorType(status), code: String(error?.code ?? "") } },
     status,
     headers,
   )

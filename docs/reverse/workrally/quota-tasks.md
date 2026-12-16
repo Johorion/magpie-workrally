@@ -58,7 +58,10 @@
 - 字段：`amount` 本周期总量（100）、`used` 已用（2）、`remaining` 剩余（98）、`cycle` 周期（`day`）、`mode`（`credit` = 赠送积分）。**[实证]**
 - 展示点：每轮完成后（`status === "completed"` 且有 `chargedCredits`）调用 `U0n`，把结果挂到 `metrics.creditQuota`；渲染层 `Sms` 只在 `creditQuota.status === "ready"`、`mode === "credit"`、`amount` 与 `used` 都有值时显示「项目本日剩余免费额度 N 积分」，N = `amount - used`（`main-Cn3QhKuG.js:5506`，`wms` 按 `cycle` 出 day/month/year/total 四种文案）。**[实证]**
 - 60 秒缓存：客户端 Pricing 缓存上限 200 条，插件按账号缓存 60 秒。**[实证 / 插件实现]**
-- `used` 随用量递增属推断：实测只取到一个账号一次的快照（used=2），没有在两次用量之间对比。**[推断]**
+- 实测（2026-12-13）：活动额度只有 1 条（`day`），没有 `month`、`year`、`total`。插件走的 `/api/llmproxy/chat/completions` 一轮对话前后，这条活动额度的 `used` 都是 0；`Billing/FetchTokenFlow` 里该轮记录 `amount:"0"`、`standard_amount:"0"`、`credit_type:0`。对话不消耗这 100 积分。什么功能消耗它：**[未决]**。**[抓包实证]**
+- 复核（2026-12-16）：`activity_quotas[0]` 为 `amount:"100", used:"0", remaining:"100", cycle:"day", mode:"credit"`；`GetBalance` 余额与 `present_balance` 均为 0；`GetMember` 为 `member_free`（免费版）；`GetCorpTotalQuota` 为 `-1`、`GetCorpQuotaMode.quota_enabled=false`。两轮小对话均 200，`usage.cost.credits="0"/chargedCredits="0"`，`used` 仍为 0；生图任务（报价 6 积分）返回「企业积分余额不足，请联系管理员充值」，`used` 仍为 0，未消耗该免费额度。**[实测]**
+- 前端展示逻辑（`main-Cn3QhKuG.js` `Sms`）：`remaining = amount - used`；`remaining > 0` 时本轮显示「积分: 0」并附 tooltip「项目本日剩余免费额度 N 积分」，`remaining = 0` 时显示 `chargedCredits`。插件窗口按 `used/amount` 画条并标 `free:true`（`mode === "credit"`）。**[静态实证]**
+- 同日实测没有付费记录：`GetBalance` 的「普通代币」与「AI积分」都是 0，`FetchAcquisitions` 的 `records` 为空、`total_amount:"0"`，`GetCorpQuotaMode` 的 `quota_enabled:false`。账号的套餐是免费版，见 A7。**[抓包实证]**
 
 ### A2 `/zenvfx/api/trpc/CostDashboard` — 项目额度池看板（管理端）**[实证]**
 
@@ -116,7 +119,7 @@
 | `/zenstudio/api/agent/stream` | 智能体流（B11），余额只在 `credits:updated` 后单独拉 |
 | `cores`/`llmproxy` 的 429 | 只是超额兜底文案（`/quota_exceeded|insufficient_quota|insufficient_balance|额度已用尽|额度不足|积分不足|余额不足/`，`main.js:561:3012`） |
 
-### A6 套餐字段 — 客户端只有「积分 + 额度管控」，**没有 plan/到期/自动续费** **[实证]**
+### A6 套餐字段 — 桌面端只有「积分 + 额度管控」，**没有 plan/到期/自动续费** **[实证]**
 
 | 概念 | 字段名 | 来源 | 说明 |
 |---|---|---|---|
@@ -130,9 +133,24 @@
 | 余额 | `balance`、`present_balance` | `Billing/GetBalance` | 积分余额 |
 | 累计购入 | `total_amount` | `Billing/FetchAcquisitions {limit}`（`5279:36559`） | 充值/权益累计额 |
 | 画布剩余 | `total_credit`、`used_credit`、`remaining_credit` | `WorkrallyCreditsDashboard/GetOverview` | |
-| 到期时间 / 自动续费 / plan 名 | — | 全 asar 检索 `auto_renew|autoRenew|expire_time|expire_at|plan_id|plan_name|plan_type|vip|subscription` 均无业务命中（仅 katex/Monaco 噪音） | **不存在** |
+| 到期时间 / 自动续费 / plan 名 | — | 全 asar 检索 `auto_renew|autoRenew|expire_time|expire_at|plan_id|plan_name|plan_type|vip|subscription` 均无业务命中（仅 katex/Monaco 噪音） | 桌面端不存在；网站端有，见 A7 |
 
-结论：WorkRally 桌面端是**积分余额 + 可选额度管控（周期重置）**模型；「会员」只体现在充值页 mode=membership，客户端不解析会员等级/到期/续费。**[实证]**
+结论：WorkRally **桌面端**是积分余额 + 可选额度管控（周期重置）模型，不解析会员等级、到期、续费。套餐在**网站端**，见 A7。**[实证]**
+
+### A7 `POST /zenstudio/api/trpc/Member/GetMember` — 会员等级（套餐）**[实证]**
+
+- 位置：网站会员页脚本 `https://zenvideo.gtimg.com/anime/dist/umi.9d385690.js`（2026-12-13 抓取，23 MB）。`getMember` 调 `trpc.A.Member.GetMember`，读 `response.data.member_level` 与 `response.data.members[]`。桌面端 asar 没有这个调用，也没有任何套餐文案。
+- 等级到套餐名（网站 `PLANS`）：
+
+| `member_level` | 套餐名 | 范围 |
+|---|---|---|
+| `member_free` | 免费版 | 个人 |
+| `member_basic` / `member_senior` / `member_super` / `member_elite` | 普通会员 / 高级会员 / 超级会员 / 至尊会员 | 个人 |
+| `member_team_free` | 免费版 | 团队 |
+| `member_team_basic` / `member_team_senior` | 普通会员 / 高级会员 | 团队 |
+
+- 到期与续费：`members[]` 里 `member_level` 等于当前等级的那一条，`end_at` 是 ISO 字符串或 `{seconds}`；`auto_renewal === true` 表示自动续费。免费版没有这一条。
+- 实测（2026-12-13，本机账号）：`{"member_level":"member_free","members":[],"corp_type":11,"corp_cert_status":0}`；`Member/GetMemberRight` 返回 `resource_list:[{resource_key:"task_concurrency",quota_value:"2"}]`。账号是个人免费版。**[抓包实证]**
 
 ---
 
@@ -272,5 +290,5 @@ Request（扁平 JSON）：
 1. `Billing/GetBalance`、`GetMyQuota`、`GetCorpQuotaMode`、`WorkrallyCreditsDashboard/GetOverview` 的**真实响应包裹层**（是否所有字段都在 `response` 下）只能实测确认；代码只体现读取路径。**[未决]**
 2. `Pricing` 的 `mode` 语义（唯一观测值 1，与 `VerifyMode` 0/1/2 的映射未在调用处使用）与 `agent/stream` 的 `type:8`（不在 `mt` 枚举 1/2/4 内）含义均未知。**[未决]**
 3. `GetTmpToken` 的 `expire` 实际时长未定；是否存在**对外拉图**的临时 URL 凭据：未发现，拉图仅 `asset_details.download_url`（CDN）。**[未决]**
-4. 套餐/会员等级/到期/自动续费：客户端零字段；是否在 `/credit-recharge?mode=membership` 页面内部呈现，客户端不解析。**[未决]**
+4. 套餐/会员等级/到期/自动续费：桌面端零字段；网站端由 `Member/GetMember` 给出。**[已决，见 A7]**
 5. `CostDashboard` 与 `Billing` 两套额度接口的优先级与数据一致性（管理端 vs 客户端）、兜底模型表（B12）与服务端实际目录的差异，均未验证。**[未决]**

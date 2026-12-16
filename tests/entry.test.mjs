@@ -60,6 +60,26 @@ test("auth.loader 返回的对象带 fetch", async () => {
   assert.equal(loaded.apiKey, "")
 })
 
+test("auth.usage 把套餐字段原样交给宿主", async () => {
+  stubFetch((request) => {
+    const route = `${request.method} ${new URL(request.url).pathname}`
+    const response = {}
+    if (route === "POST /zenstudio/api/trpc/Member/GetMember") Object.assign(response, { data: { member_level: "member_free", members: [], corp_type: 11, corp_cert_status: 0 } })
+    if (route === "POST /zenstudio/api/trpc/Billing/GetCorpTotalQuota") Object.assign(response, { info: { total_quota: -1 } })
+    if (route === "POST /zenstudio/api/trpc/Billing/GetBalance") Object.assign(response, { balance: "0" })
+    if (route === "POST /zenstudio/api/trpc/Billing/GetCorpQuotaMode") Object.assign(response, { info: { quota_enabled: false } })
+    if (route === "POST /zenstudio/api/trpc/Billing/Pricing") Object.assign(response, { overall_ok: true, results: [] })
+    return new Response(JSON.stringify({ retCode: 0, error: { code: 0, message: "" }, response }), {
+      status: 200,
+      headers: { "content-type": "application/json; charset=utf-8" },
+    })
+  })
+  const hooks = plugin.server()
+  const result = await hooks.auth.usage(async () => ACCOUNT)
+  assert.equal(result.plan, "免费版")
+  assert.deepEqual(result.windows.map((window) => window.name), ["积分"])
+})
+
 test("/v1/images/edits 返回 400 且不发上游请求", async () => {
   const calls = []
   stubFetch(() => {

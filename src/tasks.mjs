@@ -1,5 +1,5 @@
 import { CAPABILITIES, PATHS } from "./config.mjs"
-import { RallyError, errorResponse, request, trpc } from "./http.mjs"
+import { RallyError, businessFailureOf, errorResponse, failureFromResponse, parseObjectOrNull, request, trpc } from "./http.mjs"
 import { SERVER, provider } from "./manifest.mjs"
 
 const POLL_FIRST_DELAY_MS = 2_000
@@ -54,8 +54,6 @@ const SUBMIT_SOURCE_FALLBACK = "desktop"
 const FINISHED_STATES = new Set(["state_finished", "success", "succeeded", "finished"])
 const FAILED_STATES = new Set(["state_failed", "failed", "failure", "cancelled", "canceled"])
 const QUEUED_STATES = new Set(["state_pre_process", "state_in_queue"])
-const MODERATION_PATTERN = /请求时遇到了一些问题|请联系支持|-15002/
-const MODERATION_MESSAGE = "可能未过审核或服务异常，可改写提示词或换模型"
 const TASK_NOT_FOUND_CODE = "200006"
 const RESOLUTION_BY_TIER = { "1K": 4, "1.5K": 5, "2K": 5, "3K": 6, "4K": 6 }
 
@@ -87,18 +85,11 @@ function failureOf(message, status, code) {
   return new RallyError(message, { status, code })
 }
 
-function isModerationFailure(code, message) {
-  return MODERATION_PATTERN.test(message) || String(code) === "999"
-}
-
 function upstreamErrorResponse(error) {
   const message = messageOf(error)
   const code = error?.code != null ? String(error.code) : ""
-  if (isModerationFailure(code, message)) {
-    return errorResponse(failureOf(MODERATION_MESSAGE, 400, code || "content_review"))
-  }
   if (error instanceof RallyError) return errorResponse(error)
-  return errorResponse(failureOf(message || "上游请求失败", 502, code || "upstream_error"))
+  return errorResponse(failureOf(message || code || String(error?.name ?? ""), 502, code || "upstream_error"))
 }
 
 function isTaskMissing(error) {
@@ -140,14 +131,12 @@ function taskClassification(task) {
 }
 
 function taskErrorMessage(task) {
-  const code = task?.error_code
-  const rawMessage =
-    typeof task?.error_message === "string" && task.error_message.trim()
-      ? task.error_message.trim()
-      : code != null && String(code).trim()
-        ? `错误码 ${code}`
-        : "生成失败"
-  return isModerationFailure(code, rawMessage) ? MODERATION_MESSAGE : rawMessage
+  for (const candidate of [task?.error_message, task?.error_code, task?.business_state]) {
+    if (candidate === undefined || candidate === null) continue
+    const text = String(candidate).trim()
+    if (text) return text
+  }
+  return ""
 }
 
 function progressPercent(task) {
@@ -296,7 +285,19 @@ function submitSourceOf(projectId) {
 async function quoteTask({ auth, graphInput, batchSize, signal }) {
   const context = batchSize > 1 ? { ...graphInput, batch_size: batchSize } : graphInput
   const body = { mode: 1, items: [{ tx_type: "task", biz_type: "solo", context: JSON.stringify(context) }] }
-  const payload = objectOf(await trpc({ auth, service: PRICING_SERVICE, method: "Pricing", body, signal }))
+  const response = await request({
+    auth,
+    path: `${PATHS.trpcPrefix}/${PRICING_SERVICE}/Pricing`,
+    body,
+    signal,
+  })
+  const text = await response.text()
+  const envelope = parseObjectOrNull(text)
+  if (!response.ok) throw failureFromResponse(response, envelope, text)
+  if (!envelope) throw new RallyError(text || "上游返回空响应", { status: 502, code: "invalid_body" })
+  const failure = businessFailureOf(response, envelope, text)
+  if (failure) throw failure
+  const payload = objectOf(envelope.response ?? {})
   const results = Array.isArray(payload?.results)
     ? payload.results
     : Array.isArray(payload?.result)
@@ -305,7 +306,15 @@ async function quoteTask({ auth, graphInput, batchSize, signal }) {
         ? payload.items
         : []
   const overallOk = payload?.overall_ok !== false && payload?.overallOk !== false
-  return { overallOk, results }
+  const messageCandidate = [
+    payload?.message,
+    payload?.msg,
+    payload?.error?.message,
+    envelope?.message,
+    envelope?.msg,
+    envelope?.error?.message,
+  ].find((value) => typeof value === "string" && value.trim())
+  return { overallOk, results, message: messageCandidate ? messageCandidate.trim() : text }
 }
 
 function quoteBlocked(quote) {
@@ -494,12 +503,10 @@ export async function generateImages({ auth, body, signal }) {
       quote = await quoteTask({ auth, graphInput, batchSize: count, signal })
     } catch (error) {
       if (signal?.aborted) throw error
-      return errorResponse(failureOf("额度不足或计价失败，无法生成图片", 402, "insufficient_quota"))
+      return upstreamErrorResponse(error)
     }
     if (quoteBlocked(quote)) {
-      return errorResponse(
-        failureOf("积分不足或当前模型不可计价，请充值或更换模型后重试", 402, "insufficient_quota"),
-      )
+      return errorResponse(failureOf(quote.message || "quote rejected", 402, "insufficient_quota"))
     }
     const taskIds = await submitBatch({
       auth,
@@ -720,22 +727,22 @@ export async function speech({ auth, body, signal }) {
   const format = normalizeSpeechFormat(body?.response_format)
   try {
     const audioModel = await loadAudioModel({ auth, id: model, signal })
-    if (!audioModel) return errorResponse(failureOf(`未知音频模型：${model}`, 400, "invalid_request"))
-    if (!audioModel.capabilities.some((value) => SPEECH_CAPABILITIES.includes(value))) {
+    if (audioModel && !audioModel.capabilities.some((value) => SPEECH_CAPABILITIES.includes(value))) {
       return errorResponse(
         failureOf(`音频模型 ${model} 不是 OpenAI TTS 形状，暂不支持 /v1/audio/speech`, 400, "invalid_request"),
       )
     }
-    const voiceField = voiceFieldOf(audioModel.fields)
+    const fields = audioModel?.fields ?? []
+    const voiceField = voiceFieldOf(fields)
     const voiceKeys = voiceKeysOf(voiceField)
     const voice = resolveVoice(body?.voice, voiceField, voiceKeys)
-    if (!voice) return errorResponse(failureOf(`语音模型 ${model} 没有可用音色`, 400, "invalid_request"))
-    if (voiceKeys.length > 0 && !voiceKeys.includes(voice)) {
+    if (audioModel && !voice) return errorResponse(failureOf(`语音模型 ${model} 没有可用音色`, 400, "invalid_request"))
+    if (voice && voiceKeys.length > 0 && !voiceKeys.includes(voice)) {
       return errorResponse(
         failureOf(`voice「${voice}」不在模型可选音色内；可选：${voiceKeys.slice(0, 10).join("、")}`, 400, "invalid_request"),
       )
     }
-    const audioConfig = audioConfigOf(audioModel.fields, {
+    const audioConfig = audioConfigOf(fields, {
       format: SPEECH_FORMAT_ALIASES[format] ?? format,
       speed: speechSpeedOf(body?.speed),
     })
@@ -743,7 +750,7 @@ export async function speech({ auth, body, signal }) {
       model,
       positive_prompt: input,
       ...(Object.keys(audioConfig).length > 0 ? { audio_config: audioConfig } : {}),
-      extra_params: { voice_setting: JSON.stringify({ voice_id: voice }) },
+      ...(voice ? { extra_params: { voice_setting: JSON.stringify({ voice_id: voice }) } } : {}),
     }
     const projectId = await resolveProjectId({ auth, signal })
     let quote
@@ -751,12 +758,10 @@ export async function speech({ auth, body, signal }) {
       quote = await quoteTask({ auth, graphInput, batchSize: 1, signal })
     } catch (error) {
       if (signal?.aborted) throw error
-      return errorResponse(failureOf("额度不足或计价失败，无法生成语音", 402, "insufficient_quota"))
+      return upstreamErrorResponse(error)
     }
     if (quoteBlocked(quote)) {
-      return errorResponse(
-        failureOf("积分不足或当前模型不可计价，请充值或更换模型后重试", 402, "insufficient_quota"),
-      )
+      return errorResponse(failureOf(quote.message || "quote rejected", 402, "insufficient_quota"))
     }
     const taskIds = await submitBatch({
       auth,
@@ -781,7 +786,8 @@ export async function speech({ auth, body, signal }) {
       return errorResponse(failureOf(`音频下载失败：${messageOf(error) || "网络错误"}`, 502, "upstream_error"))
     }
     if (!upstream.ok) {
-      return errorResponse(failureOf(`音频下载失败：HTTP ${upstream.status}`, 502, "upstream_error"))
+      const text = await upstream.text().catch(() => "")
+      return errorResponse(failureFromResponse(upstream, parseObjectOrNull(text), text))
     }
     const headers = new Headers()
     headers.set("content-type", SPEECH_CONTENT_TYPES[format] ?? DEFAULT_SPEECH_CONTENT_TYPE)
@@ -861,7 +867,8 @@ export async function videoContent({ auth, id, signal }) {
     return errorResponse(failureOf(`视频下载失败：${messageOf(error) || "网络错误"}`, 502, "upstream_error"))
   }
   if (!upstream.ok) {
-    return errorResponse(failureOf(`视频下载失败：HTTP ${upstream.status}`, 502, "upstream_error"))
+    const text = await upstream.text().catch(() => "")
+    return errorResponse(failureFromResponse(upstream, parseObjectOrNull(text), text))
   }
   const headers = new Headers()
   headers.set("content-type", upstream.headers.get("content-type") || "video/mp4")

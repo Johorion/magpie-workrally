@@ -546,7 +546,7 @@ if (existsSync(quotaPath)) {
     const freeOnly = await windowsOf({ total: { total_quota: -1 }, balance: {}, pricing: [dayQuota] })
     expect(
       freeOnly.length === 1 &&
-        freeOnly[0].name === "今日额度" &&
+        freeOnly[0].name === "每日免费积分" &&
         freeOnly[0].amount === 2 &&
         freeOnly[0].limit === 100 &&
         freeOnly[0].used === 2 &&
@@ -555,7 +555,7 @@ if (existsSync(quotaPath)) {
         freeOnly[0].free === true &&
         !freeOnly[0].name.includes("day-free") &&
         !("display" in freeOnly[0]),
-      "今日额度：day 项出画条窗口，amount=used、limit=amount、单窗口不设 pool、不带 display",
+      "每日免费积分：day 项出画条窗口，amount=used、limit=amount、单窗口不设 pool、不带 display",
       `实际 ${JSON.stringify(freeOnly)}`,
     )
 
@@ -566,11 +566,11 @@ if (existsSync(quotaPath)) {
     })
     expect(
       freeWithZeroBalance.length === 2 &&
-        freeWithZeroBalance[0].pool === "免费额度" &&
-        freeWithZeroBalance[1].pool === "余额" &&
+        !("pool" in freeWithZeroBalance[0]) &&
+        !("pool" in freeWithZeroBalance[1]) &&
         freeWithZeroBalance[1].balance === 0 &&
         freeWithZeroBalance[1].balanceText === "0",
-      "8.2 第 1 行：余额 0 也出余额窗口，与免费额度用 pool 区分",
+      "8.2 第 1 行：余额 0 也出余额窗口；任何窗口都不带 pool",
       `实际 ${JSON.stringify(freeWithZeroBalance)}`,
     )
 
@@ -581,16 +581,14 @@ if (existsSync(quotaPath)) {
     })
     expect(
       freeWithBalance.length === 2 &&
-        freeWithBalance[0].pool === "免费额度" &&
-        freeWithBalance[0].name === "今日额度" &&
+        freeWithBalance[0].name === "每日免费积分" &&
         freeWithBalance[0].free === true &&
-        freeWithBalance[1].pool === "余额" &&
         freeWithBalance[1].name === "积分" &&
         !("free" in freeWithBalance[1]) &&
         freeWithBalance[1].balance === 120 &&
-        !freeWithBalance[0].name.includes(freeWithBalance[0].pool) &&
-        !freeWithBalance[1].name.includes(freeWithBalance[1].pool),
-      "今日额度：两个窗口拼成「免费额度 · 今日额度」与「余额 · 积分」，窗口名不重复 pool 词",
+        !("pool" in freeWithBalance[0]) &&
+        !("pool" in freeWithBalance[1]),
+      "每日免费积分：两个窗口名分别是「每日免费积分」与「积分」，都不带 pool",
       `实际 ${JSON.stringify(freeWithBalance)}`,
     )
 
@@ -601,14 +599,14 @@ if (existsSync(quotaPath)) {
     })
     expect(
       freeInvalid.length === 1 && freeInvalid[0].limit === 100 && freeInvalid[0].amount === 40,
-      "今日额度：amount<=0 时不出该窗口，走原判定",
+      "每日免费积分：amount<=0 时不出该窗口，走原判定",
       `实际 ${JSON.stringify(freeInvalid)}`,
     )
 
     const freeFailed = await windowsOf({ total: { total_quota: -1 }, balance: { balance: 0 } })
     expect(
       freeFailed.length === 1 && freeFailed[0].balance === 0,
-      "今日额度：Pricing 失败不影响其余额度",
+      "每日免费积分：Pricing 失败不影响其余额度",
       `实际 ${JSON.stringify(freeFailed)}`,
     )
 

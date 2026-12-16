@@ -132,7 +132,11 @@ test("视频模型 output.video 为 true", async () => {
   const models = Object.values(await listModels({ auth: AUTH }))
   const videos = models.filter((model) => model.capabilities.output.video === true)
   assert.ok(videos.length > 0)
-  for (const model of videos) assert.equal(model.api.url, "/v1/videos")
+  for (const model of videos) {
+    assert.equal(model.api.url, "/v1/videos")
+    assert.equal(modelsInternal.isOpaqueId(model.name), false, `${model.id} 视频名称不应是 hash id`)
+  }
+  assert.equal(videos.find((model) => model.id === "6cdvjhqm6e").name, "Rally-Video-Edit-2.0")
 })
 
 test("TTS 条目走 /v1/audio/speech 且无 limit；能力 14/15 条目不出现", async () => {
@@ -150,6 +154,33 @@ test("TTS 条目走 /v1/audio/speech 且无 limit；能力 14/15 条目不出现
   for (const id of ["nt9j5tt6jl", "gz53r6xcxu", "jtj5xffx6s", "2wty8lhla4", "qzqubc4q6c", "vr03vp8kpk"]) {
     assert.equal(models[id], undefined, `能力 14/15 的 ${id} 不应出现`)
   }
+})
+
+test("聊天与任务目录并行请求", async () => {
+  let calls = 0
+  let bothStarted = false
+  let release
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  globalThis.fetch = async (input, init = {}) => {
+    const req = new Request(input, init)
+    calls += 1
+    if (calls === 2) bothStarted = true
+    await gate
+    if (req.url.includes("/api/wuji/desktopModels")) return jsonResponse(DESKTOP_CATALOG)
+    if (req.url.includes("/TaskTrafficOrchestrator/GetTaskModelList")) return jsonResponse(TASK_CATALOG)
+    throw new Error(`未预期的请求：${req.url}`)
+  }
+  restoreFetch = () => {
+    globalThis.fetch = originalFetch
+  }
+  const pending = listModels({ auth: AUTH })
+  await Promise.race([pending, new Promise((resolve) => setTimeout(resolve, 50))])
+  assert.equal(bothStarted, true, "两个目录请求必须同时发出")
+  release()
+  const models = await pending
+  assert.equal(Object.keys(models).length, 67)
 })
 
 test("聊天模型视觉按实测覆盖", async () => {
@@ -345,4 +376,25 @@ test("名称不截断：目录描述整段保留，不在句号处截断", () =>
     maxOutputTokens: 4096,
   })
   assert.equal(singleSentence.name, "只有一句描述")
+})
+
+test("全部模型条目补齐 tool_call、toolcall、modalities 与五模态布尔字段", async () => {
+  stubCatalog({ task: jsonResponse(TASK_CATALOG) })
+  const models = await listModels({ auth: AUTH })
+  const modalityKeys = ["text", "image", "audio", "video", "pdf"]
+  for (const entry of Object.values(models)) {
+    assert.equal(typeof entry.tool_call, "boolean", `${entry.id} 缺 tool_call`)
+    assert.equal(typeof entry.toolcall, "boolean", `${entry.id} 缺 toolcall`)
+    assert.equal(entry.capabilities.toolcall, entry.toolcall, `${entry.id} capabilities.toolcall 不一致`)
+    assert.ok(Array.isArray(entry.modalities?.input), `${entry.id} 缺 modalities.input`)
+    assert.ok(Array.isArray(entry.modalities?.output), `${entry.id} 缺 modalities.output`)
+    for (const key of modalityKeys) {
+      assert.equal(typeof entry.capabilities.input[key], "boolean", `${entry.id} 缺 input.${key}`)
+      assert.equal(typeof entry.capabilities.output[key], "boolean", `${entry.id} 缺 output.${key}`)
+    }
+  }
+  assert.equal(models["hy4"].tool_call, true)
+  assert.equal(models["hy4"].toolcall, true)
+  assert.equal(models["hy4"].capabilities.toolcall, true)
+  assert.deepEqual(models["hy4"].modalities.input, ["text", "image"])
 })

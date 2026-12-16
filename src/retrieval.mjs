@@ -67,9 +67,10 @@ export async function embeddings({ auth, body, signal }) {
     if (signal?.aborted) throw error
     return errorResponse(error)
   }
-  const payload = parseObject(await response.text().catch(() => ""))
-  if (!response.ok) return errorResponse(failureFromResponse(response, payload))
-  const failure = businessFailureOf(response, payload)
+  const text = await response.text().catch(() => "")
+  const payload = parseObject(text)
+  if (!response.ok) return errorResponse(failureFromResponse(response, payload, text))
+  const failure = businessFailureOf(response, payload, text)
   if (failure) return errorResponse(failure)
   try {
     const result = { object: LIST_OBJECT, data: embeddingDataOf(payload), model: embeddingModelOf(payload, model) }
@@ -118,9 +119,10 @@ export async function rerank({ auth, body, signal }) {
     if (signal?.aborted) throw error
     return errorResponse(error)
   }
-  const payload = parseObject(await response.text().catch(() => ""))
-  if (!response.ok) return errorResponse(failureFromResponse(response, payload))
-  const failure = businessFailureOf(response, payload)
+  const text = await response.text().catch(() => "")
+  const payload = parseObject(text)
+  if (!response.ok) return errorResponse(failureFromResponse(response, payload, text))
+  const failure = businessFailureOf(response, payload, text)
   if (failure) return errorResponse(failure)
   try {
     const rows = rerankRowsOf(payload)

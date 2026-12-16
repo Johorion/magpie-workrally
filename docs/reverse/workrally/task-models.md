@@ -88,7 +88,7 @@
 | 5 | REFERENCETOVIDEO | 101 | FRAMETOVIDEO |
 | 6 | VIDEOEDIT_LEGACY | 106 | MINIMAX_AUDIO |
 
-分类规则：命中 1/2 → 图像；命中 4/5/6/16/19/101 → 视频；其余音频（12/14/15/106）。共 24 图像 + 30 视频 + 8 音频 = 62。插件只列 24 图像 + 30 视频 + 能力 12/106 的 2 条 TTS，另含 8 个聊天模型与 3 个嵌入模型，合计 67 条；能力 14/15 的 6 条不列出（`src/models.mjs`）。
+分类规则：命中 1/2 → 图像；命中 4/5/6/16/19/101 → 视频；其余音频（12/14/15/106）。采集时快照为 24 图像 + 30 视频 + 8 音频 = 62；2026-12-16 live 更新为 24 图像 + 32 视频（新增 `hq3qxm7a96` kling 4.5、`pdiv89mv5c` Pixverse-V7）。插件只列图像 + 视频 + 能力 12/106 的 2 条 TTS，另含 8 个聊天模型与 3 个嵌入模型，2026-12-16 live 合计 69 条；能力 14/15 的 6 条不列出（`src/models.mjs`）。视频名称取上游 `web_show_name` / `name` / `en_name` / `description`；宿主编辑器显示 ID 是宿主 `filmIds` 缺少名称映射，见 magpie 仓库 `internal/gui/providers.go` 与 `internal/gui/assets/modelorder.js`。
 
 尺寸别名：`R6`=`21:9,16:9,4:3,1:1,3:4,9:16`；`R5`=`16:9,4:3,1:1,3:4,9:16`；`R4`=`16:9,1:1,9:16`。
 

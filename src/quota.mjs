@@ -8,9 +8,7 @@ const MEGA = 1024 * 1024
 const SEPARATOR_PATTERN = /[\s,\u00a0\u2009，]/g
 const NUMBER_PATTERN = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/
 
-const FREE_QUOTA_WINDOW_NAME = "今日额度"
-const FREE_QUOTA_POOL = "免费额度"
-const BALANCE_POOL = "余额"
+const FREE_QUOTA_WINDOW_NAME = "每日免费积分"
 const FREE_QUOTA_SENTINEL_MODEL = "hym2apfiwy"
 const FREE_QUOTA_DAY_CYCLE = "day"
 const FREE_QUOTA_FREE_MODE = "credit"
@@ -25,6 +23,17 @@ const FREE_QUOTA_PRICING_BODY = Object.freeze({
       context: JSON.stringify({ model: FREE_QUOTA_SENTINEL_MODEL }),
     }),
   ]),
+})
+
+const MEMBER_PLAN_NAMES = Object.freeze({
+  member_free: "免费版",
+  member_basic: "普通会员",
+  member_senior: "高级会员",
+  member_super: "超级会员",
+  member_elite: "至尊会员",
+  member_team_free: "免费版",
+  member_team_basic: "普通会员",
+  member_team_senior: "高级会员",
 })
 
 const freeQuotaCache = new Map()
@@ -181,32 +190,10 @@ export function freeQuotaWindowOf(items) {
   return window
 }
 
-function poolLabelOfWindow(window) {
-  if (window.name === FREE_QUOTA_WINDOW_NAME) return FREE_QUOTA_POOL
-  if ("balance" in window) return BALANCE_POOL
-  return ""
-}
-
-export function applyPoolLabels(windows) {
-  const unitCounts = new Map()
-  for (const window of windows) {
-    const unit = String(window.unit ?? "")
-    unitCounts.set(unit, (unitCounts.get(unit) ?? 0) + 1)
-  }
-  return windows.map((window) => {
-    const rest = { ...window }
-    delete rest.pool
-    if ((unitCounts.get(String(window.unit ?? "")) ?? 0) < 2) return rest
-    const label = poolLabelOfWindow(window)
-    return label === "" ? rest : { ...rest, pool: label }
-  })
-}
-
 export function quotaWindowsWithFree({ freeWindow, balance, balanceText = "", quotaInfo, quotaEnabled }) {
-  const windows = freeWindow
-    ? [freeWindow, ...(balance !== null ? [balanceWindowOf(balance, balanceText)] : [])]
-    : quotaWindowsOf({ balance, balanceText, quotaInfo, quotaEnabled })
-  return applyPoolLabels(windows)
+  if (!freeWindow) return quotaWindowsOf({ balance, balanceText, quotaInfo, quotaEnabled })
+  if (balance === null) return [freeWindow]
+  return [freeWindow, balanceWindowOf(balance, balanceText)]
 }
 
 function freeQuotaCacheKey(auth) {
@@ -249,12 +236,33 @@ async function loadFreeQuotaItems({ auth, signal } = {}) {
   }
 }
 
+function memberExpiryOf(entry) {
+  const endAt = entry?.end_at
+  if (typeof endAt === "string") {
+    const milliseconds = Date.parse(endAt)
+    return Number.isNaN(milliseconds) ? undefined : new Date(milliseconds).toISOString()
+  }
+  const seconds = Number(endAt?.seconds)
+  return seconds > 0 ? new Date(seconds * 1000).toISOString() : undefined
+}
+
+export function subscriptionOf(memberPayload) {
+  const data = memberPayload?.data
+  const plan = MEMBER_PLAN_NAMES[String(data?.member_level ?? "")]
+  if (!plan) return {}
+  const current = (Array.isArray(data.members) ? data.members : []).find((entry) => entry?.member_level === data.member_level)
+  const until = memberExpiryOf(current)
+  if (!until) return { plan }
+  return { plan, until, renew: current?.auto_renewal === true ? "auto" : "off" }
+}
+
 export async function usage({ auth, signal } = {}) {
-  const [totalResult, balanceResult, modeResult, freeResult] = await Promise.allSettled([
+  const [totalResult, balanceResult, modeResult, freeResult, memberResult] = await Promise.allSettled([
     trpc({ auth, service: "Billing", method: "GetCorpTotalQuota", signal }),
     trpc({ auth, service: "Billing", method: "GetBalance", signal }),
     trpc({ auth, service: "Billing", method: "GetCorpQuotaMode", signal }),
     loadFreeQuotaItems({ auth, signal }),
+    trpc({ auth, service: "Member", method: "GetMember", signal }),
   ])
   if (totalResult.status === "rejected" && balanceResult.status === "rejected" && modeResult.status === "rejected") {
     throw totalResult.reason
@@ -264,7 +272,9 @@ export async function usage({ auth, signal } = {}) {
   const modeInfo = modeResult.status === "fulfilled" ? modeResult.value?.info ?? {} : {}
   const balancePayload = balanceResult.status === "fulfilled" ? balanceResult.value : null
   const freeItems = freeResult.status === "fulfilled" ? freeResult.value : []
+  const subscription = memberResult.status === "fulfilled" ? subscriptionOf(memberResult.value) : {}
   return {
+    ...subscription,
     windows: quotaWindowsWithFree({
       freeWindow: freeQuotaWindowOf(freeItems),
       balance: creditBalanceOf(balancePayload),
@@ -290,4 +300,6 @@ export const _internal = {
   windowName: WINDOW_NAME,
   windowUnit: WINDOW_UNIT,
   freeQuotaWindowName: FREE_QUOTA_WINDOW_NAME,
+  subscriptionOf,
+  memberPlanNames: MEMBER_PLAN_NAMES,
 }

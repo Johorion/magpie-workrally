@@ -27,8 +27,8 @@ function exportedFile(sandbox, provider) {
 test("同名昵称的多个账号按 uid 分键导出，不丢账号", async () => {
   const provider = providerId()
   const store = {
-    [provider]: { accountId: "baijiu", uid: "u1:c1", type: "oauth", refresh: "r1" },
-    [`${provider}#second`]: { accountId: "baijiu", uid: "u2:c2", type: "oauth", refresh: "r2" },
+    [provider]: { accountId: "Johorion", uid: "u1:c1", type: "oauth", refresh: "r1" },
+    [`${provider}#second`]: { accountId: "Johorion", uid: "u2:c2", type: "oauth", refresh: "r2" },
   }
   await withStore(store, async ({ sandbox, pluginAuthPath }) => {
     const result = await exportAccounts({ pluginAuthPath, downloadDirectory: sandbox, now: 0 })

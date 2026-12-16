@@ -1,15 +1,67 @@
 # 更新记录
 
+## 0.1.21 — 2026-12-16
+
+- 移除 `version_name` 名称兜底；模型名称只取上游 `web_show_name` / `name` / `en_name` / `description`。
+- 视频模型在 magpie 供应商编辑器显示 ID 的根因在宿主：`internal/gui/providers.go` 只给图片模型生成 `drawNames`，没有给视频模型生成名称映射；`internal/gui/assets/modelorder.js` 的 `mediaRows` 给视频芯片传 `null`。插件返回的视频名称正确（2026-12-16 实测 69 条：聊天 8、生图 24、视频 32、TTS 2、嵌入 3）。
+- 验证：`node --test` 148 项通过，`node scripts/check.mjs` 通过。
+
+## 0.1.20 — 2026-12-16
+
+- 实测（2026-12-16）：`listModels` 返回 69 条（聊天 8、生图 24、视频 32、TTS 2、嵌入 3），视频名称如 `Rally-Video-Edit-2.0`、`HappyWan`、`Seedance-2.5`；`node --test` 与 `node scripts/check.mjs` 通过。
+- 每日免费积分只读复核：`Billing/Pricing` 哨兵 `hym2apfiwy` 返回 `amount=100 / used=0 / remaining=100 / cycle=day / mode=credit`；小对话 200 且 `usage.cost.credits=0`，`used` 仍为 0；生图任务报 `企业积分余额不足`，未能消耗该免费额度。
+
+## 0.1.19 — 2026-12-16
+
+- 模型目录冷启动并行化：`src/models.mjs` `listModels` 同时请求聊天目录与任务目录（`Promise.allSettled`），任务目录失败或取消时保持原有回退与抛错语义。
+- 实测：桩 fetch 各 60 ms 时 `listModels` 从 186 ms 降到 104 ms；`node --test` 148 项、`node scripts/check.mjs` 231 项通过，skill check 17 项通过。
+
+## 0.1.18 — 2026-12-16
+
+修复错误状态与文案改写，并补齐模型能力字段。
+
+- 非 2xx 响应原样透传上游状态码与正文；401 只在登录失效证据时带 `X-Magpie-Sign-In: expired`；402 带 `kept`；403/404/429/5xx 不改写；429 保留 `Retry-After`。
+- HTTP 200 业务错误按语义映射状态码并保留上游 message 原文；移除 `creditsExhausted`、`ipRestricted`、`upstreamFailed` 等编造文案与审核文案替换。
+- 未知模型不本地拒绝：聊天与语音均交上游判定；移除本地时间/配额结论替换。
+- 全部模型条目补齐 `tool_call`、`toolcall`、`capabilities.toolcall`、`modalities` 与 `capabilities.input/output` 五模态布尔字段；工具消息与 `tools`/`tool_choice` 原样透传。
+- 验证：`node --test "tests/*.test.mjs"` 147 项通过；`node scripts/check.mjs` 通过。
+
+## 0.1.17 — 2026-12-13
+
+修复套餐字段没有到宿主。0.1.16 的 `usage()` 已经返回 `plan`，但入口钩子只解构了 `windows`，宿主拿到的额度对象里没有套餐，卡片仍不显示。
+
+- `index.mjs`：`auth.usage` 直接透传 `usage()` 的返回值，不再只取 `windows`。
+- `tests/entry.test.mjs` 新增 1 项：入口钩子返回 `plan: "免费版"` 与「积分」窗口。
+- 验证：`node --test` 全绿（142 项）；`node scripts/check.mjs` 通过 228 · 失败 0。
+
+## 0.1.16 — 2026-12-13
+
+额度卡片显示套餐名。0.1.15 写的「账号没有套餐」是错的：当时只查了桌面客户端，套餐在网站端。
+
+- `src/quota.mjs`：`usage` 增加 `Member/GetMember`，把 `member_level` 映射成网站会员页的套餐名，写进顶层 `plan`；付费等级另写 `until`（`members[].end_at`）与 `renew`（`auto_renewal`）。接口失败时不写套餐字段，窗口照常返回。
+- `package.json`：`subscription.hasSubscription` 改为 `true`，`plans` 为 免费版、普通会员、高级会员、超级会员、至尊会员，`source` 指向 `Member/GetMember`。
+- 证据：网站脚本 `https://zenvideo.gtimg.com/anime/dist/umi.9d385690.js` 的 `PLANS` 与 `MemberLevel`；本机账号实测 `member_level: "member_free"`，即免费版。
+- 文档：`docs/reverse/workrally/quota-tasks.md` 新增 A7，改正 A6 结论；`reconcile.md`、`acceptance.md` 同步。
+- 验证：`node --test` 全绿（141 项）；`node scripts/check.mjs` 全绿。
+
+## 0.1.15 — 2026-12-13
+
+免费额度窗口改名，并写入实测结论。
+
+- `src/quota.mjs`：免费额度窗口名由「今日额度」改为「每日免费积分」。窗口写的是 `Billing/Pricing` 活动额度里 `cycle:"day"` 的那一条，单位是积分，不是次数。
+- 实测（2026-12-13，本机账号）：活动额度只有 1 条，`{mode:"credit", cycle:"day", amount:"100", used:"0", remaining:"100"}`；一轮对话前后 `used` 都是 0，`Billing/FetchTokenFlow` 里该轮记录 `amount:"0"`；`GetBalance` 两类余额都是 0；`FetchAcquisitions` 为空，没有付费记录。
+- 文档：`docs/reverse/workrally/quota-tasks.md`、`reconcile.md` 把「`used` 随用量递增」从推断改为实测结论，并改正「聊天返回 402」的旧记录。
+- 验证：`node --test` 全绿（138 项）；`node scripts/check.mjs` 全绿。
+
 ## 0.1.14 — 2026-12-13
 
-浏览器登录在 Chrome 158+ 上读不到 cookie：网页里已经登录成功，插件却一直停在「已打开登录页，等待登录完成」，直到 5 分钟超时。根因是 `Network.getAllCookies` 已不由 browser 目标提供（实测返回 `'Network.getAllCookies' wasn't found`），插件把失败 `.catch(() => "")` 吞成空串，每 1 秒的轮询永远读到空 cookie。
+额度窗口不再设 `pool`。
 
-改了什么：
-
-- `src/login.mjs`：`browserCookies()` 先发 `Storage.getCookies`（等价的 browser 级命令），失败再回退 `Network.getAllCookies` 兼容旧版 Chromium，两者都不可用才返回空数组；新增依赖注入参数 `{ doFetch, connect }` 便于测试，函数导出到 `_internal`。
-- 测试：新增 `tests/login.cdp.test.mjs` 6 条（优先 Storage、回退旧命令、空数组兜底、双失败、端口非 200、缺 `webSocketDebuggerUrl`）。
-- 文档：`docs/reverse/workrally/login.md` 增补 §13「CDP 读登录窗 cookie 的版本兼容」；`README.md` 补模型总数 67 条（`scripts/check.mjs` 要求）。
-- 验证：`node --test "tests/*.test.mjs"` 144 项全绿；`node scripts/check.mjs .` 通过 225 · 失败 0。
+- `src/quota.mjs`：删除 `applyPoolLabels` 与 `poolLabelOfWindow`。宿主把 `pool` 当作「共用一份额度的模型组」：账号里只要有一个窗口带 `pool`，整个账号的窗口就按组重排，每组先画一个组标签。来源：宿主 0.1.6343 内嵌 `assets/app.js` 的 `familyWindows`、`poolWindows`、`poolLine`。
+- 窗口名不变：免费额度窗口 `今日额度`、余额窗口 `积分`。
+- 测试：`tests/quota.test.mjs` 与 `tests/properties.test.mjs` 断言任何窗口都不带 `pool`；`scripts/check.mjs` 同步。
+- 文档：`README.md`、`docs/parity.md` 额度行、`docs/reverse/workrally/reconcile.md` 与 `acceptance.md` 同步。
+- 验证：`node --test` 全绿（138 项）；`node scripts/check.mjs` 全绿。
 
 ## 0.1.13 — 2026-12-12
 
@@ -121,7 +173,7 @@ node scripts/check.mjs .          # 通过 211 · 失败 0
 node scripts/bench.mjs            # p50 listModels 1.09 / chat 0.06 / usage 0.14 ms
 ```
 
-沙箱冒烟（临时 HOME + `MAGPIE_ADDR=127.0.0.1:3499`）：`plugin add` exit 0；`plugin list --json` 列出 12 个文件、`providers:[]`（未登录）；`plugin login workrally` 到方法选择后 EOF；`quota` 输出 `nothing to tell`。真实宿主：`workrally (WorkRally, 67 models) signed in as baijiu`，`magpie models | grep -c workrally/` = 24。
+沙箱冒烟（临时 HOME + `MAGPIE_ADDR=127.0.0.1:3499`）：`plugin add` exit 0；`plugin list --json` 列出 12 个文件、`providers:[]`（未登录）；`plugin login workrally` 到方法选择后 EOF；`quota` 输出 `nothing to tell`。真实宿主：`workrally (WorkRally, 67 models) signed in as Johorion`，`magpie models | grep -c workrally/` = 24。
 
 未验证与已知问题：聊天与额度仍无成功样本（本机余额 0，HTTP 402 `insufficient_quota`）；沙箱需 `MAGPIE_BUN` 指向本机缓存 Bun，否则宿主下载 Bun 1.4.2 失败。
 

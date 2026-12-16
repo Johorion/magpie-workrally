@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { PATHS } from "./src/config.mjs"
 import { EFFORT_HEADER, chat } from "./src/chat.mjs"
 import { EXPORT_ACTION, EXPORT_ACTION_ID, exportAccounts } from "./src/export-accounts.mjs"
-import { ERROR_TEXT, RallyError, baseHeaders, businessFailureOf, cookieHeader, errorResponse, parseObjectOrNull, request, sanitizeText } from "./src/http.mjs"
+import { ERROR_TEXT, RallyError, baseHeaders, businessFailureOf, cookieHeader, errorResponse, failureFromResponse, parseObjectOrNull, request, sanitizeText } from "./src/http.mjs"
 import { importAccounts, methods } from "./src/login.mjs"
 import { SERVER, provider, providerId } from "./src/manifest.mjs"
 import { listModels } from "./src/models.mjs"
@@ -34,7 +34,7 @@ function videoIdOf(pathname, suffix) {
 }
 
 function mappedEnvelope(response, text) {
-  return businessFailureOf(response, parseObjectOrNull(text))
+  return businessFailureOf(response, parseObjectOrNull(text), text)
 }
 
 function unsupportedImagesEditsResponse() {
@@ -94,6 +94,7 @@ async function dispatchFetch(incoming, auth) {
     signal,
   })
   const text = await response.text()
+  if (!response.ok) throw failureFromResponse(response, parseObjectOrNull(text), text)
   const mapped = mappedEnvelope(response, text)
   if (mapped) throw mapped
   return new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers })
@@ -142,13 +143,14 @@ export function server() {
         return withExportAction({ error: ERROR_TEXT.signInMissing, windows: [], signIn: "expired" })
       }
       try {
-        const { windows } = await usage({ auth: account, signal: usageOptions?.signal })
-        return withExportAction({ windows })
+        const result = await usage({ auth: account, signal: usageOptions?.signal })
+        return withExportAction(result)
       } catch (error) {
+        const upstreamMessage = typeof error?.message === "string" && error.message.trim() ? error.message : ""
         if (error?.signIn === "expired") {
-          return withExportAction({ error: ERROR_TEXT.signInExpired, windows: [], signIn: "expired" })
+          return withExportAction({ error: upstreamMessage || ERROR_TEXT.signInExpired, windows: [], signIn: "expired" })
         }
-        return withExportAction({ error: sanitizeText(error?.message ?? error), windows: [] })
+        return withExportAction({ error: upstreamMessage || sanitizeText(error?.message ?? error), windows: [] })
       }
     },
 

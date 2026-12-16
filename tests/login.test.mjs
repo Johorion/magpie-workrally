@@ -178,8 +178,8 @@ function withUserResponse(payload, run) {
 test("账号卡片用昵称，uid 是账号 id:企业 id", async () => {
   const [account] = await withUserResponse(ACCOUNT_FIXTURE, () => importAccounts(["koa:sess=a; zaccesstoken=b"]))
   assert.equal(account.type, "success")
-  assert.equal(account.accountId, "baijiu")
-  assert.equal(account.name, "baijiu")
+  assert.equal(account.accountId, "Johorion")
+  assert.equal(account.name, "Johorion")
   assert.equal(account.corpId, "3wmxy08kjt7tku6h5ne47pg")
   assert.equal(account.uid, "01em80qfviehwsohoben39q:3wmxy08kjt7tku6h5ne47pg")
   assert.equal(account.uid.includes(":"), true)
